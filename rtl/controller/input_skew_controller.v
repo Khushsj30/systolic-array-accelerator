@@ -7,7 +7,7 @@
 //               Row i of matrix A is delayed by i clock cycles.
 //               Col j of matrix B is delayed by j clock cycles.
 //               This ensures correct diagonal data flow through the PE mesh
-//               for weight-stationary matrix multiplication C = A x B.
+//               for output-stationary matrix multiplication C = A x B.
 // Parameters  : N=4 (array dimension), DATA_WIDTH=8 (operand bits)
 // Scalability : Works for any N — delay chain scales via generate loop.
 // =============================================================================

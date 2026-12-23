@@ -13,15 +13,15 @@
 
 ### Array Testbench — 4×4 Systolic Matrix Multiply
 ![Array Waveform](docs/screenshots/array_waveform.png)
-> All 16 `c[i][j]` outputs populated with correct hex values at ~58ns
+> Mid-computation view at ~58ns. `c23`, `c32` and `c33` are still zero because the diagonal wave has not reached those PEs yet.
 
 ## Performance Analysis
 
 ### Roofline Model
 ![Roofline Model](docs/diagrams/roofline_model.png)
-> Bandwidth reference: Artix-7 xc7a35t MIG DDR3-1066 — 16-bit bus @ 800 MT/s = 1.6 GB/s (ref: AMD DS180 7-Series Overview). Ridge point: 1.6 ops/byte — **wait, re-derived below**.
+> Bandwidth reference: 16-bit DDR3 bus @ 800 MT/s = 1.6 GB/s peak.
 
-> Ridge point: 3.2 GOPS / 1.6 GB/s = **2.0 ops/byte**. The systolic array at 2.0 ops/byte sits **above** the ridge point — it is **compute-bound**, which is the correct and desirable operating region for a well-designed accelerator. A CPU at ~1.0 ops/byte is memory-bound; this design escapes the memory wall.
+> Ridge point: 3.2 GOPS / 1.6 GB/s = **2.0 ops/byte**. The array is plotted at the ridge point with an assumed 72% efficiency. This is a simple model, not a measurement.
 
 ### BTI Aging Analysis
 ![BTI Aging Analysis](docs/diagrams/bti_aging_analysis.png)
@@ -29,35 +29,35 @@
 
 ### Matrix Visualization
 ![Matrix Visualization](docs/diagrams/matrix_visualization.png)
-> Diagonal input skewing — data arrives at correct PE at exactly the right cycle.
+> Input matrices A and B, and the expected result C from NumPy.
 
 ---
 What is this?
 
-I built a 4x4 weight-stationary systolic array from scratch — the same fundamental architecture inside Google's TPUs and modern AI accelerators. The goal was simple: go all the way from a Python simulation to an actual GDSII chip layout, touching every layer of the hardware stack along the way.
-
-No shortcuts. No black boxes. Every layer understood and implemented.
+I built a 4x4 output-stationary systolic array from scratch. Both operands move through the array and each result builds up inside its PE. Systolic arrays are also the idea behind the matrix units in Google's TPUs. The goal was simple: go all the way from a Python simulation to an actual GDSII chip layout, touching every layer of the hardware stack along the way.
 
 ---
 
 Why did I build this?
 
-Matrix multiplication is the backbone of every neural network — it is literally 90% of what DNNs compute. General-purpose CPUs and GPUs handle this, but they are inefficient because they constantly shuffle data between memory and compute units (the memory wall problem).
+Matrix multiplication is the backbone of every neural network — it makes up most of what DNNs compute. General-purpose CPUs and GPUs handle this, but they are inefficient because they constantly shuffle data between memory and compute units (the memory wall problem).
 
-A systolic array solves this by keeping data flowing directly between processing elements — no memory trips, no wasted energy. I wanted to understand this at the transistor level, not just theoretically.
+A systolic array solves this by keeping data flowing directly between processing elements, so each value is fetched once and reused by several PEs. I wanted to understand this by building it, not just in theory.
 
 ---
 
 The Full Stack
 
-Python (NumPy)           ->  Cycle-accurate golden reference
+```
+Python (NumPy)           ->  Golden reference model
 Verilog RTL              ->  Processing Element + 4x4 Array
 Icarus Verilog + GTKWave ->  Functional simulation + waveform analysis
 Vivado 2025.1            ->  FPGA synthesis on Artix-7 at 100MHz
-KLayout + Sky130         ->  Transistor-level CMOS layout
+KLayout + Sky130         ->  CMOS inverter layout practice
 OpenLane + Sky130 PDK    ->  Full RTL-to-GDSII automated ASIC flow
 KLayout                  ->  GDSII visualization
 Python (matplotlib)      ->  BTI aging analysis + Roofline model
+```
 
 ---
 
@@ -67,14 +67,14 @@ Phase 0 - Environment Setup
 Verified the full VLSI toolchain: Icarus Verilog 12.0, GTKWave, KLayout 0.28, Sky130 PDK, NGSpice-42, Netgen, Vivado 2025.1. Set up a Python venv with numpy, matplotlib, pandas, PyTorch.
 
 Phase 1 - Python Golden Reference  
-Before touching any hardware description, I built a cycle-accurate software simulation of the systolic array in NumPy. Weight-stationary dataflow, diagonal input skewing, full 4x4 matrix multiply — verified against `np.matmul()`. This becomes the answer key that all RTL outputs are compared against.
+Before touching any hardware description, I built a software model of the systolic array in NumPy. Output-stationary dataflow, diagonal input skewing, full 4x4 matrix multiply — verified against `np.matmul()`. This gives the expected values for the main RTL array test.
 
 Result: VERIFICATION PASSED — output matches NumPy ground truth exactly.
 
 Phase 2 - Processing Element RTL  
-Designed the MAC unit (multiply-accumulate) in structural Verilog:
-- 8-bit inputs (A and B operands)
-- 32-bit accumulator (prevents overflow across deep pipelines)
+Designed the MAC unit (multiply-accumulate) in Verilog:
+- 8-bit unsigned inputs (A and B operands)
+- 32-bit accumulator (leaves plenty of headroom for a 4x4 multiply)
 - Synchronous reset + enable gating
 - 5/5 unit tests passing
 
@@ -83,7 +83,7 @@ To begin a new matrix multiply, assert rst for one clock cycle to clear all accu
 Phase 3 - Full 4x4 Array Integration  
 Wired 16 PEs into a complete systolic mesh with an input skewing controller. Each row of matrix A enters one cycle later than the row above it, creating a diagonal wave that ensures data arrives at the right PE at exactly the right time.
 
-Result: 16/16 integration tests passing. All outputs match Python golden reference exactly.
+Result: 97/97 checks passing. They cover the golden matrix from Python, all zeros, identity, 255x255 stress, reset mid-computation and back-to-back runs.
 
 Phase 4 - FPGA Synthesis (Vivado)  
 Synthesized on Artix-7 xc7a35t targeting 100MHz.
@@ -94,9 +94,9 @@ LUT utilization  : 6.69%
 FF utilization   : 1.69%  
 DSP blocks       : 0 (pure LUT-based MAC)
 
-Timing met with healthy slack. Zero DSP usage — the entire MAC array is in LUT fabric.
+Timing met after synthesis (before place and route). Zero DSP usage — the entire MAC array is in LUT fabric.
 
-Note: The synthesis-only utilization report shows IOB usage > 100% due to Vivado’s pre-placement IO estimate on the flat output bus. This is expected in synthesis-only runs. A production implementation would serialize the output bus or use a narrower top-level interface to fit within the xc7a35t’s 106 bonded IOs.
+Note: The design needs 579 IO pins and the xc7a35t has 106, because the operand and result buses are flat top-level ports. It cannot be placed on this device as is. A board version needs a serialized or narrower interface.
 
 Phase 5 - ASIC Physical Layout (OpenLane + Sky130)  
 Ran the full RTL-to-GDSII flow using OpenLane with the SkyWater 130nm open-source PDK.
@@ -106,17 +106,18 @@ Synthesis (Yosys) -> Floorplanning -> IO Placement -> Tap/Decap Insertion -> Pow
 
 DRC violations  : 0  
 LVS             : Passed  
-Setup violations: 0  
-Hold violations : 0  
+Timing (typical) : Met, worst setup slack +3.65 ns, worst hold slack +0.32 ns  
+Timing (slow)    : Not closed, worst setup slack -1.77 ns, worst hold slack -0.35 ns  
 Die area        : 0.314 mm² (reported from OpenLane run)  
 PDK             : SkyWater sky130A  
 Std cell library: sky130_fd_sc_hd
 
-Also drew a CMOS inverter from scratch using KLayout on Sky130. Fixed all 3 DRC violations (nwell enclosure, diff overhang, poly extension) -> DRC clean.
+Also drew a CMOS inverter from scratch using KLayout on Sky130 (files not included in this repo). Fixed all 3 DRC violations (nwell enclosure, diff overhang, poly extension) -> DRC clean.
 
 Phase 6 - BTI Aging Analysis  
 Modeled long-term transistor degradation using the Bias Temperature Instability (BTI) physics model.
 
+```
 BTI model          : R-D power law, delta_Vth = A * t^n, n = 0.25 (Alam & Mahapatra, 2005)
 Time exponent n    : 0.25 per the original model. Note: Mahapatra et al. (2013) shows the
                      long-term exponent from the H2 R-D framework converges toward n ~ 1/6.
@@ -127,24 +128,28 @@ Model scope        : Qualitative trend only. Coefficient A is illustrative.
 Key takeaway       : BTI degradation follows a self-limiting power law — rate slows over time.
                      In production silicon, a timing margin (typically 10-15% of clock period)
                      is reserved at signoff to absorb aging over the chip lifetime.
+```
 
 Phase 7 - Roofline Model  
-Characterized the array performance envelope against CPU and edge GPU.
+Compared the array with rough CPU and edge GPU reference points. These are assumed values, not benchmarks.
 
+```
 Platform          | Arithmetic Intensity | Performance  | Region
-My Systolic Array | 2.00 ops/byte        | 2.30 GOPS    | Compute-bound (above ridge)
+My Systolic Array | 2.00 ops/byte        | 2.30 GOPS    | At the ridge point
 CPU (typical)     | 1.00 ops/byte        | 0.80 GOPS    | Memory-bound (below ridge)
 GPU (edge)        | 4.00 ops/byte        | 8.00 GOPS    | Compute-bound
+```
 
 Ridge point: 3.2 GOPS / 1.6 GB/s = 2.0 ops/byte.  
-The systolic array sits above the ridge point — it is compute-bound, confirming the design successfully escapes the memory wall. 72% hardware utilization efficiency.
+The array is placed at the ridge point, where compute and memory limits meet. The 72% efficiency is an assumed value.
 
 ---
 
 Repo Structure
 
+```
 python/
-  golden_reference/   cycle-accurate NumPy simulation
+  golden_reference/   NumPy reference model
   aging_analysis/     BTI aging model
   roofline/           Roofline performance model
 rtl/
@@ -153,17 +158,19 @@ rtl/
   controller/         Input skew controller
 tb/                   Verilog testbenches
 sim/
-  vcd/                GTKWave waveform dumps
+  vcd/                Waveform dumps (created by make sim)
   logs/               Matrix data for testbenches
 vivado/
   reports/            Timing and utilization reports
 layout/
-  klayout/            KLayout layout scripts
+  gds/                Final GDSII
+  magic/              Magic layout scripts
 openlane/
   systolic_array/     ASIC flow config and run outputs
 docs/
   diagrams/           Analysis plots
-  screenshots/        GDSII layout views
+  screenshots/        Simulation waveforms
+```
 
 ---
 
@@ -181,25 +188,29 @@ Version Control   : Git, GitHub
 
 Key Takeaways
 
-Systolic arrays achieve high efficiency by eliminating the memory wall — data flows through PEs instead of bouncing to and from DRAM. This design is compute-bound at 2.0 ops/byte, above the roofline ridge point.
+Systolic arrays reduce memory traffic by passing data from PE to PE instead of fetching it again for every operation.
 
-The same RTL can target both FPGA (fast prototyping) and ASIC (real silicon) with different toolchains.
+The same RTL can go through both an FPGA and an ASIC flow with different toolchains.
 
-Open-source EDA (OpenLane + Sky130) makes real chip-level verification accessible without proprietary tools.
+Meeting timing at the typical corner is not enough. This design still has to be closed at the slow corner.
+
+Open-source EDA (OpenLane + Sky130) makes a full RTL-to-GDSII flow accessible without proprietary tools.
 
 Hardware does not just work at time-zero — BTI aging degrades timing margins over years and that needs to be designed for.
 
 ---
 
 Built end-to-end as a Complex Engineering Project in VLSI Design.  
-Every layer from NumPy to GDSII implemented and verified.
+From a NumPy model to a GDSII layout.
 
 ---
 
 Future Work
 
+- Close setup and hold timing at the slow corner
+- Clear the last 3 antenna violations
 - Scale from 4x4 to 8x8 PE mesh for higher throughput
-- Add INT4 sub-word precision support alongside INT8
+- Add signed INT8 and INT4 support
 - Implement zero-skipping sparse computation block
 - Power gating on idle PEs for dynamic energy reduction
 - Post-layout NGSpice simulation with extracted parasitics
@@ -210,22 +221,21 @@ Future Work
 
 Roofline Model Notes
 
-CPU reference: single-core ARM Cortex-A55 running GEMM at ~0.8 GOPS (typical edge SoC).  
-GPU reference: NVIDIA Jetson Nano edge GPU at ~8 GOPS sustained for INT8 workloads.  
-Systolic array peak compute: 4x4 PEs x 2 ops/cycle x 100MHz = 3.2 GOPS theoretical, 2.30 GOPS achieved (72% efficiency).  
-Ops counting convention: 2 ops/cycle counts 1 multiply + 1 add per MAC per cycle, consistent with ISSCC/MLPerf reporting.
+CPU and GPU points: rough reference values (0.8 and 8 GOPS), not measurements.  
+Systolic array peak compute: 4x4 PEs x 2 ops/cycle x 100MHz = 3.2 GOPS theoretical, 2.30 GOPS at an assumed 72% efficiency.  
+Ops counting convention: 2 ops/cycle counts 1 multiply + 1 add per MAC per cycle.
 
 ---
 
 ### Roofline Bandwidth Context
 
-The 1.6 GB/s bandwidth figure is derived from the Artix-7 xc7a35t MIG DDR3 interface specification. The xc7a35t MIG controller supports **DDR3-1066 maximum** (ref: AMD DS180 7-Series FPGAs Data Sheet, AMD support article ID 65635). The 16-bit data bus running at DDR3-1066 (800 MT/s) gives 800×10⁶ × 2 bytes = **1.6 GB/s** peak theoretical throughput. DDR3-1600 (1600 MT/s) is the JEDEC specification for the DRAM module itself; the FPGA MIG controller on the xc7a35t does not support DDR3-1600. Ridge point = 3.2 GOPS / 1.6 GB/s = **2.0 ops/byte**. This figure applies to the FPGA implementation only. A separate ASIC roofline using Sky130-estimated on-chip SRAM bandwidth is planned for a future revision.
+The 1.6 GB/s figure assumes a 16-bit DDR3 data bus at 800 MT/s: 800×10⁶ × 2 bytes = **1.6 GB/s** peak theoretical throughput. Ridge point = 3.2 GOPS / 1.6 GB/s = **2.0 ops/byte**. This figure applies to the FPGA target only. A separate ASIC roofline using Sky130-estimated on-chip SRAM bandwidth is planned for a future revision.
 
 ---
 
 ## OpenLane ASIC Implementation Results (Sky130A PDK)
 
-Full physical implementation completed with antenna repair enabled (`RUN_HEURISTIC_DIODE_INSERTION=1`, `GRT_ANTENNA_ITERS=3`).
+Full RTL-to-GDSII run completed with heuristic diode insertion and GRT antenna repair enabled.
 
 ### DRC / LVS / Antenna
 
@@ -233,8 +243,8 @@ Full physical implementation completed with antenna repair enabled (`RUN_HEURIST
 |---|---|
 | Magic DRC violations | **0** |
 | LVS | **Clean** (15,226 nets matched) |
-| Antenna pin violations | **3** (down from 48 — 94% reduction) |
-| Antenna net violations | **3** (down from 47 — 94% reduction) |
+| Antenna pin violations | **3** (48 in an earlier run) |
+| Antenna net violations | **3** (47 in an earlier run) |
 
 Note: 3 residual antenna violations remain after automated repair (heuristic diode insertion and GRT antenna repair). Clearing them needs manual routing detours or additional diode cells.
 
@@ -246,7 +256,7 @@ Note: 3 residual antenna violations remain after automated repair (heuristic dio
 | Core utilization | **46.09%** |
 | Synthesized cell count | **14,058 cells** |
 | Total cells (with physical) | **48,044 cells** |
-| Core area | **295,783 µm²** |
+| Core area | **295,784 µm²** |
 
 ### Timing & Power
 
@@ -254,9 +264,9 @@ Note: 3 residual antenna violations remain after automated repair (heuristic dio
 |---|---|
 | Clock period | **10 ns (100 MHz)** |
 | Critical path | **5.34 ns** |
-| Slack | **4.66 ns** |
-| Setup violations | **0** |
-| Hold violations | **0** |
+| Setup slack, typical corner | **+3.65 ns** |
+| Setup slack, slow corner (worst) | **-1.77 ns (not met)** |
+| Hold slack, typical / slow corner (worst) | **+0.32 ns / -0.35 ns (slow not met)** |
 | Typical internal power | **8.32 mW** |
 | Typical switching power | **7.54 mW** |
 | Leakage power | **85.6 nW** |
@@ -267,6 +277,6 @@ Note: 3 residual antenna violations remain after automated repair (heuristic dio
 | Metric | Value |
 |---|---|
 | Wire length | **795,186 µm** |
-| Vias | **638,841** |
+| Vias | **140,949** |
 | TritonRoute violations | **0** |
 | Runtime | **49 min 9 sec** |

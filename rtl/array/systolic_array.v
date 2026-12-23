@@ -3,7 +3,7 @@
 // Project     : Systolic Array AI Accelerator
 // Author      : Khush (NIT Warangal)
 // Date        : 2026
-// Description : Parameterized NxN weight-stationary systolic array.
+// Description : Parameterized NxN output-stationary systolic array.
 //               Instantiates input_skew_controller for diagonal data feed,
 //               and NxN PE mesh for MAC operations.
 //               Computes C = A x B for NxN INT matrices at 100MHz.

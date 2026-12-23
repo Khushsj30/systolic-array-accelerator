@@ -236,7 +236,7 @@ Full physical implementation completed with antenna repair enabled (`RUN_HEURIST
 | Antenna pin violations | **3** (down from 48 — 94% reduction) |
 | Antenna net violations | **3** (down from 47 — 94% reduction) |
 
-Note: 3 residual antenna violations remain on the longest accumulator bus nets; they require manual routing detours or additional PDK-specific diode cells beyond the automated repair.
+Note: 3 residual antenna violations remain after automated repair (heuristic diode insertion and GRT antenna repair). Clearing them needs manual routing detours or additional diode cells.
 
 ### Area & Cells
 
